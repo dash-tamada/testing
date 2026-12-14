@@ -116,8 +116,35 @@ export function scanWorkingTree(root: string): { findings: RawFinding[]; files: 
  * Scan every added line in every commit on every ref. A secret deleted from the
  * code is still leaked if it is in history, so it still needs rotating.
  */
-export async function scanHistory(root: string, currentFingerprints: Set<string>): Promise<RawFinding[]> {
-  if (!fs.existsSync(path.join(root, ".git"))) return [];
+export interface HistoryScan {
+  findings: RawFinding[];
+  /** Set when history could not be scanned fully: "no leaks in history" is then NOT a clean result. */
+  warning: string | null;
+}
+
+/** Short, safe reason for a failed `git log` (never its stdout, which holds repo content). */
+export function historyFailureReason(err: unknown): string {
+  const e = err as { code?: unknown; message?: string; stderr?: string };
+  if (e?.code === "ENOENT") return "git was not found on this machine";
+  if (e?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" || /maxBuffer/i.test(e?.message ?? "")) {
+    return "the history is larger than the 512 MB the scanner reads";
+  }
+  const line = (e?.stderr || "").split("\n").map((s) => s.trim()).find(Boolean);
+  return line ? `git log failed: ${line.slice(0, 200)}` : "git log failed";
+}
+
+export async function scanHistory(root: string, currentFingerprints: Set<string>): Promise<HistoryScan> {
+  if (!fs.existsSync(path.join(root, ".git"))) {
+    return { findings: [], warning: "Git history was not scanned: this folder is not a git repository, so keys removed from the code but still in old commits cannot be found." };
+  }
+  let warning: string | null = null;
+  const shallow = await exec("git", ["rev-parse", "--is-shallow-repository"], { cwd: root }).then(
+    (r) => r.stdout.trim() === "true",
+    () => false,
+  );
+  if (shallow) {
+    warning = "Git history is incomplete: this is a shallow clone, so keys in older commits may be missed. Scan a full clone (git fetch --unshallow).";
+  }
   let stdout: string;
   try {
     ({ stdout } = await exec(
@@ -125,8 +152,11 @@ export async function scanHistory(root: string, currentFingerprints: Set<string>
       ["-c", "core.quotepath=off", "log", "-p", "--all", "--no-color", "--no-ext-diff", "-U0", "--format=COMMIT %H"],
       { cwd: root, maxBuffer: 512 * 1024 * 1024 },
     ));
-  } catch {
-    return [];
+  } catch (err) {
+    return {
+      findings: [],
+      warning: `Git history was NOT scanned (${historyFailureReason(err)}). Leaked keys in old commits would not be found, so this module's score may be too high.`,
+    };
   }
   const out = new Map<string, RawFinding>();
   let commit: string | null = null;
@@ -147,15 +177,20 @@ export async function scanHistory(root: string, currentFingerprints: Set<string>
       }
     }
   }
-  return [...out.values()];
+  return { findings: [...out.values()], warning };
 }
 
-export async function runSecretsModule(root: string, onStage?: (s: string) => void): Promise<RawFinding[]> {
+export async function runSecretsModule(
+  root: string,
+  onStage?: (s: string) => void,
+  onWarning?: (text: string) => void,
+): Promise<RawFinding[]> {
   onStage?.("Scanning working tree");
   const { findings } = scanWorkingTree(root);
   onStage?.("Scanning full git history");
   const seen = new Set(findings.map((f) => f.fingerprint));
-  const history = await scanHistory(root, seen);
+  const { findings: history, warning } = await scanHistory(root, seen);
+  if (warning) onWarning?.(`Warning: ${warning}`);
   // Collapse duplicates (same secret repeated on several lines of one file).
   const byFp = new Map<string, RawFinding>();
   for (const f of [...findings, ...history]) if (!byFp.has(f.fingerprint)) byFp.set(f.fingerprint, f);
@@ -166,5 +201,5 @@ export const secretsModule: ScanModule = {
   id: "secrets",
   name: "Secrets and leaks",
   description: "Keys and credentials in code and full git history, secrets exposed to the browser, RLS, open rules",
-  run: (ctx) => runSecretsModule(ctx.root, ctx.stage),
+  run: (ctx) => runSecretsModule(ctx.root, ctx.stage, ctx.summary),
 };

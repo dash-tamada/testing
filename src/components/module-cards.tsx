@@ -41,12 +41,17 @@ export function ModuleCards({
           </div>
         ))}
       </div>
-      {summaries.map((r) => (
-        <div key={r.id} className="card p-4 text-sm">
-          <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">{options.find((o) => o.id === r.module)?.name} · {r.module === "structure" ? "Claude architecture notes" : "run notes"}</div>
-          <p className="whitespace-pre-wrap leading-relaxed">{r.summary}</p>
-        </div>
-      ))}
+      {summaries.map((r) => {
+        const warn = r.summary!.startsWith("Warning:");
+        return (
+          <div key={r.id} className={`card p-4 text-sm ${warn ? "border-crit" : ""}`}>
+            <div className={`mb-1 text-xs font-semibold uppercase tracking-wide ${warn ? "text-crit" : "text-muted"}`}>
+              {options.find((o) => o.id === r.module)?.name} · {warn ? "warning" : r.module === "structure" ? "Claude architecture notes" : "run notes"}
+            </div>
+            <p className={`whitespace-pre-wrap leading-relaxed ${warn ? "text-crit" : ""}`}>{r.summary}</p>
+          </div>
+        );
+      })}
     </div>
   );
 }
