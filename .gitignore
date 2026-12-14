@@ -1,0 +1,14 @@
+node_modules
+.next
+data/
+fixtures/
+.env
+.env.local
+*.pem
+next-env.d.ts
+vault.key
+dist/
+.next-package/
+.claude/
+tsconfig.tsbuildinfo
+*.log
