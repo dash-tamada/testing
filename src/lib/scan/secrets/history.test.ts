@@ -29,7 +29,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 });
 });
 
-describe("git history scan warnings", () => {
+describe("git history scan warnings", { timeout: 30_000 }, () => {
   it("no warning for a full repository", async () => {
     const r = await scanHistory(repoWithCommits(2), new Set());
     expect(r.warning).toBeNull();

@@ -44,7 +44,7 @@ function isBinary(buf: Buffer) {
   return buf.subarray(0, 8000).includes(0);
 }
 
-interface LineMatch {
+export interface LineMatch {
   rule: SecretRule;
   secret: string;
   severity: Severity;
@@ -69,12 +69,25 @@ export function matchLine(line: string): LineMatch[] {
   );
 }
 
+/** Test suites and fixtures: where placeholder "secrets" normally live. */
+export const TEST_PATH = /(^|\/)(test|tests|__tests__|spec|specs|fixtures?|__mocks__|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]+\.py$/i;
+
+/**
+ * Severity after context: a weak, pattern-only match (generic "secret = '…'") in a test file is
+ * usually a placeholder, so it drops to Low. Provider-specific keys keep their severity anywhere.
+ */
+export function contextSeverity(m: LineMatch, file: string): Severity {
+  return WEAK_RULES.has(m.rule.id) && TEST_PATH.test(file) ? "low" : m.severity;
+}
+
 function toFinding(m: LineMatch, file: string, lineNo: number | null, line: string, commit: string | null, historyOnly: boolean): RawFinding {
+  const severity = contextSeverity(m, file);
+  const inTest = severity !== m.severity;
   return {
     module: "secrets",
     ruleId: m.rule.id,
-    severity: m.severity,
-    title: historyOnly ? `${m.rule.title} in git history` : `${m.rule.title} committed`,
+    severity,
+    title: `${m.rule.title}${inTest ? " in a test file" : ""} ${historyOnly ? "in git history" : "committed"}`,
     file,
     line: lineNo,
     commit,

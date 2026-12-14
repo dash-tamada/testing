@@ -49,6 +49,14 @@ export interface ChecklistItem {
   doneWhen: string[];
 }
 
+/**
+ * A page served by a server route rather than a file named after it, e.g. Express
+ * app.get('/terms', ...), router.get("/robots.txt", ...), Flask @app.route('/privacy').
+ */
+function SERVED_ROUTE(paths: string): RegExp {
+  return new RegExp(`(?:\\.(?:get|all|route)\\(|@\\w+\\.(?:get|route)\\()\\s*["'\`]/(?:${paths})/?["'\`]`, "i");
+}
+
 const ALL = (s: Severity): Record<AppType, Severity> => ({ saas: s, dashboard: s, content: s, ecommerce: s, internal: s });
 
 export const CHECKLIST: ChecklistItem[] = [
@@ -172,7 +180,15 @@ export const CHECKLIST: ChecklistItem[] = [
     id: "not-found-page",
     name: "404 page",
     importance: ALL("low"),
-    signals: [{ label: "custom 404 page", path: /(^|\/)not-found\.(t|j)sx$|pages\/404\./ }, { label: "notFound() calls", code: /\bnotFound\(\)/ }],
+    signals: [
+      {
+        label: "custom 404 page",
+        path: /(^|\/)not-found\.(t|j)sx$|pages\/404\./,
+        // Server-rendered: res.status(404).type('html').send(...), .render(...), or res.status(404).send(notFound...)
+        code: /\.status\(404\)\s*\.(?:type\(\s*["'`]html["'`]\s*\)|render\(|sendFile\()|\.status\(404\)[^;\n]*\bnotFound\w*\(/,
+      },
+      { label: "notFound() calls", code: /\bnotFound\(\)/ },
+    ],
     full: 1,
     why: "Mistyped and stale links land on a bare default page with no way back.",
     build: ["Add a 404 page with search or a link home, and make sure unknown URLs return status 404 (not 200)."],
@@ -231,7 +247,7 @@ export const CHECKLIST: ChecklistItem[] = [
     importance: { content: "medium", ecommerce: "medium", saas: "low" },
     signals: [
       { label: "page titles and descriptions", code: /(export const metadata|generateMetadata|<meta\s+name=["']description|og:title|next-seo|openGraph:)/ },
-      { label: "robots.txt or sitemap", path: /(^|\/)(robots|sitemap)\.(txt|xml|ts|js)$/ },
+      { label: "robots.txt or sitemap", path: /(^|\/)(robots|sitemap)\.(txt|xml|ts|js)$/, code: SERVED_ROUTE("robots\\.txt|sitemap\\.xml") },
     ],
     full: 2,
     why: "Search engines and link previews show generic or empty titles.",
@@ -246,8 +262,8 @@ export const CHECKLIST: ChecklistItem[] = [
     name: "Terms and privacy pages",
     importance: { ecommerce: "high", saas: "medium", content: "low" },
     signals: [
-      { label: "terms page", path: /(^|\/)(terms|tos|terms-of-service|terms-and-conditions)(\/|\.|$)/i },
-      { label: "privacy page", path: /(^|\/)(privacy|privacy-policy)(\/|\.|$)/i },
+      { label: "terms page", path: /(^|\/)(terms|tos|terms-of-service|terms-and-conditions)(\/|\.|$)/i, code: SERVED_ROUTE("terms|tos|terms-of-service|terms-and-conditions") },
+      { label: "privacy page", path: /(^|\/)(privacy|privacy-policy)(\/|\.|$)/i, code: SERVED_ROUTE("privacy|privacy-policy") },
     ],
     full: 2,
     why: "Taking payments or personal data without terms and a privacy policy breaks payment-gateway rules and data-protection law (DPDP Act, GDPR).",
@@ -259,7 +275,14 @@ export const CHECKLIST: ChecklistItem[] = [
     name: "Account settings",
     importance: { saas: "low", dashboard: "low", internal: "low", ecommerce: "low" },
     needsAuth: true,
-    signals: [{ label: "settings or profile page", path: /(^|\/)(settings|preferences|account|profile)(\/|\.|$)/i }],
+    signals: [
+      {
+        label: "settings or profile page",
+        path: /(^|\/)(settings|preferences|account|profile)(\/|\.|$)/i,
+        // Single-file or server-rendered apps: a "My Profile" / "Account settings" screen, or a change-password endpoint.
+        code: /["'`>]\s*(?:My Profile|Account Settings|Profile Settings)\s*["'`<]|["'`][\w/-]*\/change-?password["'`]/i,
+      },
+    ],
     full: 1,
     why: "Users cannot change their name, email, password or notification choices themselves.",
     build: ["Add a settings page where users update their profile, change password, manage notifications and delete their account."],

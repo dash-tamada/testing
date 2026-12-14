@@ -46,8 +46,21 @@ function routeKind(file: string, text: string): { mutating: boolean; framework: 
   return null;
 }
 
-const READS_BODY = /\b(req|request)\.(json|formData|body|form|get_json)\b|await\s+request\.json\(\)|request\.data\b/;
+/** "src/x.web.tsx", "src/x.tsx", "src/x.ios.ts" → "src/x": files a bundler treats as one module. */
+export function platformStem(file: string): string {
+  return file.replace(/(\.(?:web|native|ios|android))?\.[cm]?[jt]sx?$/, "");
+}
+
+const READS_BODY =/\b(req|request)\.(json|formData|body|form|get_json)\b|await\s+request\.json\(\)|request\.data\b/;
 const VALIDATES = /\b(z\.|zod|yup|joi|Joi\.|valibot|superstruct|ajv|class-validator|\.safeParse\(|\.parse\(\s*(body|data|json|input|await)|BaseModel|pydantic|marshmallow|Schema\(|validate\(|@Body\(|t\.Object\()/;
+/**
+ * Hand-written field readers: the body goes into a function that picks and checks fields,
+ * e.g. readPolicy(req.body || {}), normaliseSettings(req.body), common.readDecision(req.body),
+ * readShift({ ...current, ...(req.body || {}) }).
+ */
+const FIELD_READER = /\b(?:read|normali[sz]e|sanitiz|clean|coerce|validat|parse|check)\w*\(\s*(?:\{[^}]*)?\(?\s*(?:req|request)\.body\b/i;
+/** An app-level body guard (e.g. app.use(validateBody), guardBodies(app, [...])): shape checks only, not per-field validation. */
+const GLOBAL_BODY_GUARD = /\b(?:app|router|api|server)\.use\(\s*(?:["'`][^"'`]*["'`]\s*,\s*)?[\w$.]*(?:validat|sanitiz|bodyGuard|guardBod)[\w$.]*\s*[,()]|\bguardBod(?:y|ies)\(\s*(?:app|router)\b/i;
 const AUTH = /\b(auth\(|getServerSession|getSession|currentUser|getUser\(|supabase\.auth|verifyToken|jwt\.verify|jwtVerify|requireAuth|withAuth|isAuthenticated|clerk|ensureAuth|authenticate|session\b|Depends\(\s*get_current|login_required|permission_classes|Authorization|x-api-key|verifySignature|constructEvent|webhooks\.verify|validateRequest|checkAuth|requireUser|cookies\(\))/i;
 /**
  * An Express app-level auth gate: app.use(requireAuth), app.use("/api", authGate.gate), router.use(passport.authenticate(...)).
@@ -70,6 +83,7 @@ export async function runStructure(ctx: ModuleContext): Promise<RawFinding[]> {
   const source = ctx.files.filter((p) => (JS_TS.test(p) || PY.test(p)) && !GENERATED.test(p));
   const prod = source.filter((p) => !TEST_FILE.test(p));
   const hasGlobalAuth = prod.some((p) => JS_TS.test(p) && GLOBAL_AUTH.test(ctx.read(p) ?? ""));
+  const hasBodyGuard = prod.some((p) => JS_TS.test(p) && GLOBAL_BODY_GUARD.test(ctx.read(p) ?? ""));
 
   // ---------- per-file checks ----------
   ctx.stage(`Parsing ${source.length} source files`);
@@ -172,11 +186,14 @@ export async function runStructure(ctx: ModuleContext): Promise<RawFinding[]> {
     // Route handlers: validation, auth, error handling
     const route = routeKind(file, text);
     if (route?.mutating) {
-      if (READS_BODY.test(text) && !VALIDATES.test(text)) {
+      if (READS_BODY.test(text) && !VALIDATES.test(text) && !FIELD_READER.test(text)) {
+        const guarded = hasBodyGuard && route.framework === "Express route";
         out.push(
-          f("missing-input-validation", "medium", "Route reads the request body without validating it", file, lineAt(text, READS_BODY.exec(text)!.index), text.split("\n")[lineAt(text, READS_BODY.exec(text)!.index) - 1], "validation", {
+          f("missing-input-validation", guarded ? "low" : "medium", "Route reads the request body without validating it", file, lineAt(text, READS_BODY.exec(text)!.index), text.split("\n")[lineAt(text, READS_BODY.exec(text)!.index) - 1], "validation", {
             framework: route.framework,
-            why: "Unvalidated input reaches business logic and the database: wrong types crash handlers and unexpected fields can overwrite data (mass assignment).",
+            why: guarded
+              ? "An app-wide guard checks the body's shape, but this route still uses its fields unchecked: wrong types can crash the handler and extra fields can overwrite data (mass assignment)."
+              : "Unvalidated input reaches business logic and the database: wrong types crash handlers and unexpected fields can overwrite data (mass assignment).",
             fix: PY.test(file) ? "Declare a pydantic model for the body and use it as the handler parameter." : "Define a zod schema for the body and parse it at the top of the handler (schema.safeParse(await req.json())), returning 400 on failure.",
           }),
         );
@@ -250,10 +267,18 @@ export async function runStructure(ctx: ModuleContext): Promise<RawFinding[]> {
       }),
     );
   }
+  // React Native / Expo pick x.web.tsx, x.ios.tsx… at build time for an import of "./x", and the
+  // resolver only ever lands on one of them: names used from any variant count for all of them.
+  const usedByStem = new Map<string, Set<string>>();
+  for (const [file, names] of used) {
+    const s = platformStem(file);
+    const acc = usedByStem.get(s) ?? usedByStem.set(s, new Set()).get(s)!;
+    names.forEach((n) => acc.add(n));
+  }
   const unused: string[] = [];
   for (const info of infos.values()) {
     if (/(^|\/)(app|pages|routes)\//.test(info.file) || /(^|\/)(index|main|server|middleware|instrumentation)\.[jt]sx?$/.test(info.file)) continue;
-    const u = used.get(info.file);
+    const u = usedByStem.get(platformStem(info.file));
     if (u?.has("*")) continue;
     for (const e of info.exports) {
       if (SPECIAL_EXPORTS.has(e.name) && e.name !== "default") continue;
